@@ -13,6 +13,7 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-192.png">
 <title>Hi! Inglês de viagem</title>
+<meta name="claude:search" content="App para aprender e treinar inglês do zero para uma viagem aos Estados Unidos. Lições curtas com áudio, pronúncia escrita, revisão espaçada como flashcards, treino de fala e conversas simuladas em aeroporto, hotel, restaurante e lojas. Visual rosa, em português, parecido com apps de idiomas.">
 <style>
 :root{
   --bg:#fff7f9;--card:#fff;--text:#3b2832;--muted:#8c7380;--line:#f6e1e9;
@@ -155,7 +156,28 @@ const TODAY = () => iso();
 function seed() { return { name: '', trip: '2027-02-01', goal: 20, rate: 0.9, voice: '', onboarded: false, cards: {}, lessons: {}, dialogs: {}, days: {}, favs: {} }; }
 let S;
 try { S = Object.assign(seed(), JSON.parse(localStorage.getItem(KEY)) || {}); } catch (e) { S = seed(); }
-function save() { localStorage.setItem(KEY, JSON.stringify(S)); }
+// Na página do Claude o progresso também fica salvo na sua conta (funciona em qualquer aparelho).
+const IN_CLAUDE = !!(window.claude && window.claude.use);
+let DOC = null, cloudT = null, DICT = null;
+function save() { S.at = Date.now(); try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} cloudSave(); }
+function cloudSave() { if (!DOC) return; clearTimeout(cloudT); cloudT = setTimeout(() => { DOC.set({ s: JSON.stringify(S), at: S.at || 0 }).catch(() => {}); }, 1200); }
+async function cloudInit() {
+  if (!IN_CLAUDE) return;
+  window.claude.use('dictation').then(d => { if (d) { DICT = d; if (!$('#ex')) render(); } }).catch(() => {});
+  try {
+    const [db, user] = await Promise.all([window.claude.use('db'), window.claude.use('user')]);
+    if (!db || !user) return;
+    const id = await user.id(); if (!id) return;
+    const doc = db.doc('data/users/' + id + '/estado');
+    const snap = await doc.get();
+    DOC = doc;
+    if (snap.exists) {
+      const r = JSON.parse(snap.data().s);
+      if ((r.at || 0) > (S.at || 0)) { S = Object.assign(seed(), r); try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} if (!$('#ex')) render(); }
+      else if ((S.at || 0) > (r.at || 0)) cloudSave();
+    } else if (!(snap.metadata && snap.metadata.fromCache) && S.onboarded) cloudSave();
+  } catch (e) {}
+}
 
 const nm = () => S.name.trim() || 'Ana';
 const fill = t => t.replace(/\{nome\}/g, nm());
@@ -223,9 +245,26 @@ function say(text, o = {}) {
 }
 
 /* ================= reconhecimento de fala ================= */
-const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const SR_WEB = IN_CLAUDE ? null : (window.SpeechRecognition || window.webkitSpeechRecognition);
+const canMic = () => !!(SR_WEB || DICT);
 let REC = null;
+let DCB = null, DTXT = '', DTIMER = null, DICT_HOOKED = false;
+function dictDone(err) { const cb = DCB; DCB = null; clearTimeout(DTIMER); REC = null; if (cb) cb(DTXT.trim() ? [DTXT.trim()] : null, err || 'no-speech'); }
 function listen(cb) {
+  if (!SR_WEB && DICT) {
+    if (!DICT_HOOKED) {
+      DICT_HOOKED = true;
+      DICT.onFinal(({ text }) => { if (!DCB) return; DTXT += ' ' + text; DICT.stop().catch(() => {}); });
+      DICT.onState(({ state, reason }) => { if (state === 'idle' && DCB) dictDone(reason === 'not_granted' ? 'not-allowed' : ''); });
+    }
+    try { speechSynthesis.cancel(); } catch (e) {}
+    DCB = cb; DTXT = '';
+    REC = { stop: () => DICT.stop().catch(() => {}), abort: () => { DCB = null; REC = null; DICT.stop().catch(() => {}); } };
+    DTIMER = setTimeout(() => DICT.stop().catch(() => {}), 9000);
+    DICT.start().catch(e => { const m = String(e && (e.code || e.message || e)); dictDone(/not_granted/.test(m) ? 'not-allowed' : 'no-speech'); });
+    return;
+  }
+  const SR = SR_WEB;
   if (!SR) { cb(null, 'unsupported'); return; }
   try { speechSynthesis.cancel(); } catch (e) {}
   const r = new SR(); REC = r; let got = false;
@@ -417,14 +456,14 @@ function openSettings() {
   <label class="f">Voz em inglês</label><select id="st-voice"><option value="">Automática</option>${VOICES.map(v => `<option ${S.voice === v.name ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select>
   <button class="btn sm sec" style="margin-top:8px" onclick="S.voice=$('#st-voice').value;S.rate=+$('#st-rate').value;say('Hello! Welcome to the United States!')">🔊 Testar voz</button>
   <button class="btn block" style="margin-top:16px" onclick="saveSettings()">Salvar</button>
-  <div class="card" style="margin-top:18px"><h3>Microfone</h3><p class="small muted">${SR ? 'Seu navegador permite treinar a fala. Na primeira vez ele vai pedir permissão para usar o microfone.' : 'Este navegador não reconhece fala. Os exercícios de fala vão funcionar no modo "ouvir e repetir", em que você mesma avalia. No iPhone, abrir pelo Safari costuma funcionar.'}</p></div>
+  <div class="card" style="margin-top:18px"><h3>Microfone</h3><p class="small muted">${canMic() ? 'O treino de fala está ligado. Na primeira vez vai aparecer um pedido de permissão para usar o microfone.' : 'Aqui o microfone não está disponível. Os exercícios de fala funcionam no modo "ouvir e repetir", em que você mesma avalia se conseguiu.'}</p></div>
   <div class="card"><h3>Legenda da pronúncia</h3><p class="small"><b>MAIÚSCULAS</b> = sílaba mais forte<br><b>rr</b> = som do "r" de "rato" (é o H do inglês: <i>hello</i> = rre-LOU)<br><b>r</b> = r inglês, com a língua enrolada para trás (parecido com o r caipira)<br><b>th</b> = ponta da língua encostada nos dentes de cima<br>A escrita é aproximada: sempre ouça o áudio também.</p></div>
-  <div class="card"><h3>Backup</h3><p class="small muted">Seu progresso fica salvo só neste aparelho. Faça backup de vez em quando.</p>
+  <div class="card"><h3>Backup</h3><p class="small muted">${IN_CLAUDE ? 'Seu progresso fica salvo na sua conta do Claude. O backup é opcional.' : 'Seu progresso fica salvo só neste aparelho. Faça backup de vez em quando.'}</p>
   <div class="row"><button class="btn sm sec" onclick="exportData()">Exportar</button><label class="btn sm sec">Importar<input type="file" accept="application/json" hidden onchange="importData(this)"></label></div></div>
-  <button class="btn sm danger" onclick="if(confirm('Apagar todo o progresso? Não dá para desfazer.')){localStorage.removeItem(KEY);S=seed();save();closeSheet();render()}">Apagar progresso</button>`);
+  <button class="btn sm danger" onclick="if(this.dataset.sure){S=seed();save();closeSheet();render()}else{this.dataset.sure=1;this.textContent='Tem certeza? Toque de novo para apagar tudo'}">Apagar progresso</button>`);
 }
 function saveSettings() { S.name = $('#st-name').value.trim(); S.trip = $('#st-trip').value || S.trip; S.goal = +$('#st-goal').value; S.rate = +$('#st-rate').value; S.voice = $('#st-voice').value; save(); closeSheet(); render(); toast('Salvo!'); }
-function exportData() { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(S)], { type: 'application/json' })); a.download = 'hi-ingles-backup-' + TODAY() + '.json'; a.click(); }
+function exportData() { if (IN_CLAUDE) { navigator.clipboard.writeText(JSON.stringify(S)).then(() => toast('Backup copiado! Cole numa nota para guardar.'), () => toast('Não consegui copiar.')); return; } const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(S)], { type: 'application/json' })); a.download = 'hi-ingles-backup-' + TODAY() + '.json'; a.click(); }
 function importData(inp) { const f = inp.files[0]; if (!f) return; f.text().then(t => { try { S = Object.assign(seed(), JSON.parse(t)); save(); closeSheet(); render(); toast('Backup restaurado!'); } catch (e) { toast('Arquivo inválido.'); } }); }
 
 /* ================= sessões de exercício ================= */
@@ -460,7 +499,7 @@ function startSpeakDrill(u) {
 }
 function begin(q) { Q = Object.assign({ i: 0, right: 0, wrong: 0, retried: {}, answered: false }, q); Q.total = Q.items.length; drawEx(); }
 function quit() { if (D) { try { speechSynthesis.cancel(); } catch (e) {} if (REC) REC.abort(); D = null; closeEx(); render(); return; }
-  if (Q && Q.i > 0 && Q.i < Q.items.length && !confirm('Sair agora? O que você já acertou fica contado.')) return; try { speechSynthesis.cancel(); } catch (e) {} if (REC) REC.abort(); Q = null; closeEx(); render(); }
+  try { speechSynthesis.cancel(); } catch (e) {} if (REC) REC.abort(); Q = null; closeEx(); render(); }
 function closeEx() { const el = $('#ex'); if (el) el.remove(); }
 
 function exShell(body, foot = '') {
@@ -509,9 +548,9 @@ function drawEx() {
     drawBuild();
   } else if (it.type === 'speak') {
     exShell(`<div class="q-label">🎤 Fale em inglês</div><div class="phrase">${esc(EN(id))}</div><p class="muted">${esc(PT(id))}</p>${audioBtns(id)}<div class="pron">🗣️ ${esc(PRON(id))}</div>
-      ${SR ? `<button class="mic" id="mic" onclick="doSpeak()">🎤</button><p class="center small muted" id="mic-msg">Ouça, depois toque no microfone e fale</p><div id="heard"></div>`
-        : `<p class="small" style="margin-top:18px">Seu navegador não reconhece fala, então treine assim: ouça, repita em voz alta 3 vezes, e diga se conseguiu.</p>`}`,
-      `<div class="ex-foot">${SR ? '' : `<div class="row"><button class="btn sec grow" onclick="selfGrade(false)">Ainda não</button><button class="btn grow" onclick="selfGrade(true)">Consegui</button></div>`}<button class="btn ghost block" onclick="skipSpeak()">Agora não posso falar — pular</button></div>`);
+      ${canMic() ? `<button class="mic" id="mic" onclick="doSpeak()">🎤</button><p class="center small muted" id="mic-msg">Ouça, depois toque no microfone e fale</p><div id="heard"></div>`
+        : `<p class="small" style="margin-top:18px">Aqui o microfone não está disponível, então treine assim: ouça, repita em voz alta 3 vezes, e diga se conseguiu.</p>`}`,
+      `<div class="ex-foot">${canMic() ? '' : `<div class="row"><button class="btn sec grow" onclick="selfGrade(false)">Ainda não</button><button class="btn grow" onclick="selfGrade(true)">Consegui</button></div>`}<button class="btn ghost block" onclick="skipSpeak()">Agora não posso falar — pular</button></div>`);
     say(EN(id));
   }
 }
@@ -637,7 +676,7 @@ function dialogChoose(k) {
   D.log.push({ who: 'you', en: o.t, pt: fill(ln.pt) }); drawChat(); say(o.t);
   D.cur = o.t;
   $('#exf').innerHTML = `<div class="ex-foot"><p class="center small" style="margin:0 0 4px"><b>Agora fale em voz alta:</b> "${esc(o.t)}"</p>
-    ${SR ? `<button class="mic" id="mic" style="width:72px;height:72px;font-size:30px;margin:8px auto" onclick="dialogSpeak()">🎤</button><p class="center tiny muted" id="mic-msg">Toque e fale</p><div id="heard"></div>` : '<p class="center tiny muted">Repita 2 vezes em voz alta, como se a pessoa estivesse na sua frente.</p>'}
+    ${canMic() ? `<button class="mic" id="mic" style="width:72px;height:72px;font-size:30px;margin:8px auto" onclick="dialogSpeak()">🎤</button><p class="center tiny muted" id="mic-msg">Toque e fale</p><div id="heard"></div>` : '<p class="center tiny muted">Repita 2 vezes em voz alta, como se a pessoa estivesse na sua frente.</p>'}
     <div class="row"><button class="btn sec" onclick="say(D.cur,{slow:true})">🐢</button><button class="btn grow" onclick="if(REC)REC.abort();D.step++;dialogStep()">Continuar</button></div></div>`;
 }
 function dialogSpeak() {
@@ -663,7 +702,8 @@ function dialogEnd() {
 
 /* ================= início ================= */
 render();
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+cloudInit();
+if (!IN_CLAUDE && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 </script>
 </body>
 </html>
